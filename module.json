@@ -2,7 +2,7 @@
   "id": "skald",
   "title": "Skald",
   "description": "Records what happens at the table (rolls, combat, scenes, chat) so Skald's session recaps know who fought what. It never changes your world: it only saves its own event files in the data folder (skald/), where Skald fetches them.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "authors": [
     {
       "name": "Scott"
@@ -16,5 +16,5 @@
   ],
   "url": "https://github.com/QuarantineStudios/skald-foundry",
   "manifest": "https://github.com/QuarantineStudios/skald-foundry/releases/latest/download/module.json",
-  "download": "https://github.com/QuarantineStudios/skald-foundry/releases/download/v0.1.1/skald.zip"
+  "download": "https://github.com/QuarantineStudios/skald-foundry/releases/download/v0.1.2/skald.zip"
 }

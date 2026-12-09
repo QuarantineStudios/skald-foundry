@@ -127,6 +127,17 @@ function messageEvent(message) {
   }
 
   const origin = flags.origin;
+  // PF2e's "damage taken" card: the speaker is the one hit, and origin is the attacker's
+  // weapon, so it must not read as the target using that item.
+  if (ctx.type === "damage-taken" || flags.appliedDamage) {
+    const healed = flags.appliedDamage?.isHealing;
+    const who = nameOf(origin?.actor);
+    const item = nameOf(origin?.uuid);
+    const src = who && item ? `${who}'s ${item}` : (item || who);
+    return { ...base, kind: "damage",
+             text: `${speaker} ${healed ? "is healed" : "takes damage"}${src ? ` from ${src}` : ""}`,
+             data: { type: healed ? "healing" : "damage-taken" } };
+  }
   if (origin?.uuid) {
     const item = nameOf(origin.uuid);
     if (item) {
@@ -159,6 +170,7 @@ function onUpdateCombat(combat, changes) {
   const begun = log.some((e) => e.data?.combat === combat.id && e.data?.event === "start");
   if (!begun) {
     const names = visibleCombatants(combat).map((c) => c.name);
+    if (!names.length) return; // an empty encounter clicked through: not a fight
     record({ kind: "combat", text: `Combat begins: ${names.join(", ")}`,
              data: { combat: combat.id, event: "start", combatants: names } });
   } else if ("round" in changes) {
@@ -169,7 +181,8 @@ function onUpdateCombat(combat, changes) {
 }
 
 function onDeleteCombat(combat) {
-  if (!combat.started) return;
+  const begun = log.some((e) => e.data?.combat === combat.id && e.data?.event === "start");
+  if (!combat.started || !begun) return;
   setTimeout(() => uploadNow(), 500); // a fight just ended: send it now
   record({ kind: "combat", text: `Combat ends after ${combat.round} round${combat.round === 1 ? "" : "s"}`,
            data: { combat: combat.id, event: "end", rounds: combat.round } });
