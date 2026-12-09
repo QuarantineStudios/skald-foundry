@@ -292,8 +292,15 @@ async function linkDialog() {
               { action: "new", label: "Make a new link" }],
   });
   if (choice === "copy") {
-    await navigator.clipboard?.writeText(linkUrl());
-    ui.notifications.info("Skald link copied.");
+    // Foundry's helper falls back to execCommand: navigator.clipboard is missing on plain http.
+    try {
+      if (game.clipboard?.copyPlainText) await game.clipboard.copyPlainText(linkUrl());
+      else await navigator.clipboard.writeText(linkUrl());
+      ui.notifications.info("Skald link copied.");
+    } catch (e) {
+      ui.notifications.warn("Skald: couldn't copy. Select the link in the box and copy it by hand.");
+      linkDialog();
+    }
   } else if (choice === "new") {
     await game.settings.set(ID, "linkToken", foundry.utils.randomID(32));
     await ensureLink();
@@ -363,10 +370,13 @@ async function exportEventsDialog() {
   if (hours > 0) exportEvents(hours);
 }
 
-// Settings menus construct the class and call render(); these just run the export.
-class EventsMenu { render() { exportEventsDialog(); } }
-class NamesMenu { render() { exportNames(); } }
-class LinkMenu { render() { linkDialog(); } }
+// Settings menus construct the class and call render(). Foundry only accepts a FormApplication
+// or ApplicationV2 subclass here (v13+ throws otherwise, and the throw stops the menus after
+// it), so each one is an ApplicationV2 that runs its action instead of drawing a window.
+// Built inside init, where foundry.applications is sure to exist.
+const menuClass = (action) => class extends foundry.applications.api.ApplicationV2 {
+  async render() { action(); return this; }
+};
 
 // ------------------------------------------------------------------ setup
 Hooks.once("init", () => {
@@ -382,17 +392,17 @@ Hooks.once("init", () => {
   game.settings.register(ID, "linkToken", { scope: "world", config: false, type: String, default: "" });
   game.settings.registerMenu(ID, "link", {
     name: "Skald link", label: "Show link", icon: "fas fa-link", restricted: true,
-    hint: "The link to paste into /foundry connect in Discord.", type: LinkMenu,
+    hint: "The link to paste into /foundry connect in Discord.", type: menuClass(linkDialog),
   });
   game.settings.registerMenu(ID, "exportEvents", {
     name: "Session events", label: "Export events", icon: "fas fa-file-export", restricted: true,
     hint: "Fallback if the link doesn't work: download the events, then /foundry events in Discord.",
-    type: EventsMenu,
+    type: menuClass(exportEventsDialog),
   });
   game.settings.registerMenu(ID, "exportNames", {
     name: "Names", label: "Export names", icon: "fas fa-spell-check", restricted: true,
     hint: "Actor, scene, journal and item names so transcripts spell them right (/foundry names).",
-    type: NamesMenu,
+    type: menuClass(exportNames),
   });
 });
 
