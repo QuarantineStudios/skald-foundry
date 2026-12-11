@@ -1,4 +1,5 @@
-// Skald: record a session's game events for the recap, and export names for the glossary.
+// Skald: record a session's game events for the recap, and send the world's names for the
+// glossary (so transcripts spell NPCs and places right).
 //
 // Only the active GM's browser records, so nothing is logged twice. Every 30 s the log is
 // saved into Foundry's data folder, under skald/<random code>/events-<UTC date>.json, where
@@ -7,6 +8,10 @@
 // (pruned after KEEP_DAYS), so events that weren't saved before Foundry stopped go up next
 // time the GM opens the world. Not stored in the world itself: a world setting is re-sent to
 // every client on each change. Chat messages still in the chat log are added at export time.
+//
+// Names (actors, scenes, journals, items) are saved the same way, as names.json, when the
+// world loads and a minute after one is added, renamed or moved. Anything inside a folder the
+// GM lists under "Folders to keep out of Skald" (or a folder inside one) never leaves Foundry.
 //
 // Never recorded: whispers (this includes GM rolls, which are whispered to the GM), blind
 // rolls, hidden combatants. It never changes the world's documents; the only thing it writes is its own files.
@@ -319,6 +324,8 @@ async function linkDialog() {
     await ensureLink();
     log.forEach((e) => dirtyDays.add(dayOf(e.ts)));
     await uploadNow();
+    lastNames = null;
+    await uploadNames();
     ui.notifications.info("Skald: new link made. Run /foundry connect with it; the old link's "
       + "folder can be deleted from Foundry's data folder (skald/).");
     linkDialog();
@@ -354,16 +361,59 @@ export function exportEvents(hours = 8) {
   return data;
 }
 
-export function exportNames() {
-  const folder = (d) => d.folder?.name ?? null;
-  const data = {
-    skald_export: 1, exported_at: new Date().toISOString(), world: worldInfo(),
-    actors: game.actors.map((a) => ({ name: a.name, type: a.type, folder: folder(a),
-                                      hasPlayerOwner: a.hasPlayerOwner })),
-    scenes: game.scenes.map((s) => ({ name: s.navName || s.name, folder: folder(s) })),
-    journal: game.journal.map((j) => ({ name: j.name, folder: folder(j) })),
-    items: game.items.map((i) => ({ name: i.name, type: i.type, folder: folder(i) })),
+// ------------------------------------------------------------------ names
+const hiddenFolders = () => new Set(String(game.settings.get(ID, "hiddenFolders") ?? "")
+  .split(",").map((f) => f.trim().toLowerCase()).filter(Boolean));
+
+/** The world's names, leaving out anything in (or under) one of the GM's hidden folders. */
+function namesData() {
+  const hidden = hiddenFolders();
+  const isHidden = (d) => {
+    const f = d.folder;
+    if (!f || !hidden.size) return false;
+    return [f, ...(f.ancestors ?? [])].some((x) => hidden.has(String(x.name).toLowerCase()));
   };
+  const keep = (coll) => coll.filter((d) => !isHidden(d));
+  const folder = (d) => d.folder?.name ?? null;
+  return {
+    skald_export: 1, exported_at: new Date().toISOString(), world: worldInfo(),
+    actors: keep(game.actors).map((a) => ({ name: a.name, type: a.type, folder: folder(a),
+                                            hasPlayerOwner: a.hasPlayerOwner })),
+    scenes: keep(game.scenes).map((s) => ({ name: s.navName || s.name, folder: folder(s) })),
+    journal: keep(game.journal).map((j) => ({ name: j.name, folder: folder(j) })),
+    items: keep(game.items).map((i) => ({ name: i.name, type: i.type, folder: folder(i) })),
+  };
+}
+
+const NAMES_DELAY_MS = 60 * 1000;
+let namesTimer = null;
+let lastNames = null; // what was last saved, minus the timestamp: skip unchanged saves
+
+const sendNames = () => isRecorder() && game.settings.get(ID, "upload")
+  && game.settings.get(ID, "uploadNames");
+
+/** Save names.json into the link folder if the names changed since the last save. */
+async function uploadNames() {
+  if (!sendNames()) return;
+  const data = namesData();
+  const key = JSON.stringify({ ...data, exported_at: null });
+  if (key === lastNames) return;
+  try {
+    await putJson("names.json", data);
+    lastNames = key;
+  } catch (e) {
+    console.warn("Skald: could not save the world's names to Foundry's data folder", e);
+  }
+}
+
+function namesSoon(delay = NAMES_DELAY_MS) {
+  if (!sendNames()) return;
+  clearTimeout(namesTimer);
+  namesTimer = setTimeout(uploadNames, delay);
+}
+
+export function exportNames() {
+  const data = namesData();
   save(data, `skald-${game.world.id}.json`);
   ui.notifications.info(`Skald: exported ${data.actors.length} actors, ${data.scenes.length} scenes, `
     + `${data.journal.length} journals, ${data.items.length} items. Upload with /foundry names.`);
@@ -402,6 +452,18 @@ Hooks.once("init", () => {
     name: "Send events to Skald", scope: "world", config: true, type: Boolean, default: true,
     hint: "Save the event log into Foundry's data folder every 30 seconds, where Skald fetches it.",
   });
+  game.settings.register(ID, "uploadNames", {
+    name: "Send names to Skald", scope: "world", config: true, type: Boolean, default: true,
+    hint: "Save the world's actor, scene, journal and item names next to the events, so "
+      + "transcripts and recaps spell them right. Updated a minute after a change.",
+    onChange: () => namesSoon(1000),
+  });
+  game.settings.register(ID, "hiddenFolders", {
+    name: "Folders to keep out of Skald", scope: "world", config: true, type: String, default: "",
+    hint: "Comma-separated folder names (e.g. GM Secrets, Act 3). Nothing inside them, or in "
+      + "folders under them, is sent to Skald or included in Export names.",
+    onChange: () => namesSoon(1000),
+  });
   game.settings.register(ID, "linkToken", { scope: "world", config: false, type: String, default: "" });
   game.settings.registerMenu(ID, "link", {
     name: "Skald link", label: "Show link", icon: "fas fa-link", restricted: true,
@@ -414,7 +476,7 @@ Hooks.once("init", () => {
   });
   game.settings.registerMenu(ID, "exportNames", {
     name: "Names", label: "Export names", icon: "fas fa-spell-check", restricted: true,
-    hint: "Actor, scene, journal and item names so transcripts spell them right (/foundry names).",
+    hint: "Fallback if the link doesn't work: download the names, then /foundry names in Discord.",
     type: menuClass(exportNames),
   });
 });
@@ -425,12 +487,13 @@ Hooks.once("ready", () => {
   log = loadLog().filter((e) => Date.parse(e.ts) >= cutoff);
   saveSoon();
   for (const a of game.actors) { const hp = hpOf(a); if (hp !== null) lastHp.set(a.uuid, hp); }
-  game.modules.get(ID).api = { exportEvents, exportNames, uploadNow, linkUrl, log: () => log };
+  game.modules.get(ID).api = { exportEvents, exportNames, uploadNow, uploadNames, linkUrl,
+                               log: () => log };
   if (isRecorder() && game.settings.get(ID, "upload")) {
     // Anything from the last two days that may not have reached Foundry before it stopped.
     const since = new Date(Date.now() - 2 * 86400 * 1000).toISOString();
     log.filter((e) => e.ts >= since).forEach((e) => dirtyDays.add(dayOf(e.ts)));
-    ensureLink().then(uploadNow).catch((e) => {
+    ensureLink().then(uploadNow).then(uploadNames).catch((e) => {
       console.warn("Skald: could not set up the Skald link folder", e);
       ui.notifications.warn("Skald: can't write to Foundry's data folder, so Skald can't "
         + "fetch game events. Use Export events instead.");
@@ -444,4 +507,15 @@ Hooks.once("ready", () => {
   Hooks.on("updateCombatant", onUpdateCombatant);
   Hooks.on("updateActor", onUpdateActor);
   Hooks.on("updateScene", onUpdateScene);
+  // Names: an add, rename, move or delete of a named document (or a folder) re-sends them.
+  // Updates count only when they touch a name, folder or owner, so HP changes in a fight
+  // don't keep pushing the save back.
+  const NAME_FIELDS = ["name", "navName", "folder", "ownership", "parent"];
+  for (const doc of ["Actor", "Scene", "JournalEntry", "Item", "Folder"]) {
+    Hooks.on(`create${doc}`, () => namesSoon());
+    Hooks.on(`delete${doc}`, () => namesSoon());
+    Hooks.on(`update${doc}`, (_d, changes) => {
+      if (NAME_FIELDS.some((f) => f in (changes ?? {}))) namesSoon();
+    });
+  }
 });

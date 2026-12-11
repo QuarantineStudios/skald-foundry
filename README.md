@@ -27,8 +27,15 @@ the event files. If Foundry's address changes, copy the link again and re-run
 `/foundry connect`. **Make a new link** retires the old one (delete the old folder under
 `skald/` in Foundry's data folder).
 
+Once connected, the module also keeps Skald up to date with your world's names (actors,
+scenes, journal entries, items), so transcripts and recaps spell your NPCs and places right.
+They're saved as `names.json` next to the events when the world loads and a minute after you
+add, rename or move something. To keep spoilers out, list folders under **Folders to keep
+out of Skald** (e.g. `GM Secrets, Act 3`): nothing in them, or in folders under them, is sent.
+Turn it off with **Send names to Skald**.
+
 If Skald can't reach your Foundry, use **Export events** after the game and upload the
-file with `/foundry events` instead.
+file with `/foundry events` instead, and **Export names** with `/foundry names`.
 
 ---
 
